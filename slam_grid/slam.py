@@ -1,0 +1,258 @@
+import atexit
+import copy
+import numpy as np
+import skimage
+import scipy
+from scipy import ndimage as ndi
+from scipy.stats import uniform, norm, vonmises
+from rclpy.node import Node
+import rclpy
+from nav_msgs.msg import OccupancyGrid
+from sensor_msgs.msg import LaserScan
+from visualization_msgs.msg import Marker
+from geometry_msgs.msg import Point
+from std_msgs.msg import ColorRGBA
+
+
+class SLAM:
+    def __init__(self, filename):
+        self.num_particles = 1
+        self.num_angles = 360
+        self.probs = np.zeros([self.num_particles])
+        data = np.load(filename)
+        self.odom = data["odom"]
+        self.scans = data["scans"]
+
+        self.resolution = .05
+        self.max_radius = 100
+        self.origin = [-3.640, -1.2, -1.4]
+        self.origin = [-13.640, -3.959, 0.0]
+        k_radius = 100 / 100
+        k_angle = self.num_angles / (2 * np.pi)
+        def polar_map_fn(output_coords):
+            angle = output_coords[:, 1] / k_angle
+            rr = ((output_coords[:, 0] / k_radius) * np.sin(angle))
+            cc = ((output_coords[:, 0] / k_radius) * np.cos(angle))
+            coords = np.column_stack((cc, rr))
+            return coords
+        polar_map = skimage.transform.warp_coords(polar_map_fn, (self.num_angles, self.max_radius))
+        # The last column gives (x,y) coordinates in our image grid of point
+        # using polar coordinates from the first two indices.
+        # polar_map has shape [self.num_angles, self.num_radius, 1, 2]
+        # The dim 1 in 2nd from last above is for fast broadcast with particles
+        self.polar_map = np.transpose(polar_map, axes=(1, 2, 0))[:, :, np.newaxis, :]
+        self.map_image = np.random.randint(0, 2, size=[118, 317]).astype(np.float32)*0.9+.01
+#        self.map_image = self.map_image * 0.0 + .01
+#        self.map_image = np.random.randint(0, 2, size=[118, 317]).astype(np.float32)
+#        self.map_image[55:65, 150:170] = 0
+#        self.map_image[55:65, 195:205] = 0
+        self.map_image_height = self.map_image.shape[0]
+        self.particles = np.array([[0,0,0]])
+        self.num_particles = 1
+#        self.particles = np.tile(
+#            np.array([-3.640, -1.2, -1.57]), reps=(self.num_particles, 1))
+
+
+    def logprob_range_predictions(self, raw_scan, particles):
+#        print("SELF=", self.particles.shape)
+        scan = skimage.transform.resize(raw_scan.astype(np.float32), (self.num_angles
+,))
+        image_coord = np.zeros_like(particles)
+        image_coord[:, 0] = self.map_image_height - (particles[:, 1] - self.origin[1])/self.resolution
+        image_coord[:, 1] = (particles[:, 0] - self.origin[0]) / self.resolution
+#        image_coord[:, 1] = (self.particles[:, 0] - self.origin[0])/self.resolution
+        map_coords = np.transpose(self.polar_map + image_coord[:, :2], axes=(3,2,0,1))
+#        print("MAPCOoridaten=", image_coord)
+        polar_coord_predictions = ndi.map_coordinates(self.map_image, map_coords, prefilter=False, order=0, cval=0.0)
+#        print("LAS=", polar_coord_predictions[0][0][:20])
+#        print("MAPCO=", map_coords[0,0,:10,:10])
+        skimage.transform._warps._clip_warp_output(self.map_image, polar_coord_predictions, 'constant', 0.0, True)
+        angles = (360 * particles[:, 2] / (2 * np.pi)).astype(np.int32)
+        laser_frame_polar_predictions = np.array(
+            [np.flip(np.roll(polar_map, angle, axis=0), axis=0) for (polar_map, angle
+) in zip(polar_coord_predictions, angles)])
+        clear = np.roll(np.cumsum(np.log(1-laser_frame_polar_predictions), axis=2), shift=1, axis=2)
+        clear[:,:,0] = 0
+        hit = np.log(laser_frame_polar_predictions)
+        logprob = hit + clear
+        locs = polar_coord_predictions*0.0
+        locs[:,:] = np.array(range(100))*self.resolution
+        locs = np.transpose(locs, [0, 2, 1])
+        pcomponent_logdensity = uniform.logpdf(scan[np.newaxis, :], loc=locs, scale=self.resolution)
+        component_logdensity = np.transpose(pcomponent_logdensity, [0, 2, 1])
+        log_prediction_density = scipy.special.logsumexp(component_logdensity+logprob , 2)-np.log(100)
+#        print("LOG=", log_prediction_density)
+        z_hit, z_rand, z_nan = .97, .01, .02
+        log_z_hit, log_z_rand, log_z_nan = np.log(z_hit), np.log(z_rand), np.log(z_nan)
+        log_out_of_range_prob = np.log(1-np.exp(clear[:,:, 99]))
+        log_out_of_range_density = uniform.logpdf(scan, loc=np.zeros([self.num_particles, 360]) + 5.0, scale=20.0)
+#ices]
+#of_range_indices]
+        log_rand_density = uniform.logpdf(scan, loc=log_prediction_density*0.0, scale
+=25.0)
+        log_density = scipy.special.logsumexp(np.stack([log_prediction_density + log_z_hit, log_out_of_range_prob + log_out_of_range_density, log_rand_density + log_z_rand]), axis=0)
+        sensor_prob = np.nan_to_num(log_density-np.log(1-z_nan), nan=0.0) + np.isnan(
+log_density)*log_z_nan
+        return sensor_prob
+
+
+def sample_motion_model_odometry(last_particles, robot_frame_odom):
+    # Loosely based on p136 of Probabilistic Robotics
+    num_particles = last_particles.shape[0]
+    particles = np.zeros([num_particles, 3])
+    sp1 = np.random.normal(size=num_particles)*0.0
+    sp2 = np.random.normal(size=num_particles)*0.0
+    sp3 = np.random.normal(size=num_particles)*0.0
+    forward = robot_frame_odom[0]
+    sample_forward = forward + .1*sp1*forward
+    slide = robot_frame_odom[1]
+    sample_slide = slide + .1*sp2*slide
+    spin = robot_frame_odom[2]
+    sample_spin = spin + .1*sp3*spin
+    particles[:, 0] = last_particles[:, 0] + sample_forward * np.cos(last_particles[:, 2]) + sample_slide * np.cos(last_particles[:, 2] + np.pi/2)
+    particles[:, 1] = last_particles[:, 1] + sample_forward * np.sin(last_particles[:, 2]) + sample_slide * np.sin(last_particles[:, 2] + np.pi/2)
+    particles[:, 2] = last_particles[:, 2] + sample_spin
+#        particles[:, 0] = last_particles[:, 0] + sp1*.1
+#        particles[:, 1] = last_particles[:, 1] + sp2*.1
+#        particles[:, 2] = last_particles[:, 2] + sp3*.2
+    return particles
+
+
+
+class SLAMNode(Node):
+    def __init__(self):
+        super().__init__("slam_node")
+        self.declare_parameter('filename', 'odom.npz')
+        filename = self.get_parameter('filename').get_parameter_value().string_value 
+        self.slam = SLAM(filename)
+        self.map_publisher = \
+            self.create_publisher(OccupancyGrid, "my_map", 1)
+        self.prior_occupancy_prob = 0.2
+        lidar_msg = LaserScan()
+        lidar_msg.angle_min = 0.0
+        lidar_msg.angle_max = 2 * np.pi
+        lidar_msg.angle_increment = 2 * np.pi / 360
+        lidar_msg.time_increment = 0.00019850002718158066
+        lidar_msg.scan_time = 0.10004401206970215
+        lidar_msg.range_min = 0.019999999552965164
+        lidar_msg.range_max = 25.0
+        lidar_msg.header.frame_id = "map"
+        self.template_lidar_msg = lidar_msg
+        self.laser_publisher = \
+            self.create_publisher(LaserScan, "/laser_pt", 1)
+        self.view_publisher = self.create_publisher(Marker, '/view_marker', 1)
+
+
+    def create_view(self, pose, scan):
+        # from a scan associated with a pose, produce associated points in ROS2 coords.
+        mylist = []
+        for b in range(360):
+            x = np.cos(b*2*np.pi/360 + pose[2])*scan[b] + pose[0]
+            y = np.sin(b*2*np.pi/360 + pose[2])*scan[b] + pose[1]
+            if np.isnan(scan[b]):
+                pass
+            else:
+                mylist.append([x,y])
+        return mylist
+
+    def publish_points(self, flat_points, flat_colors):
+        # List of all points and colors describing an effective map
+        marker = Marker()
+        marker.header.stamp = self.get_clock().now().to_msg()
+        marker.header.frame_id = "map"
+        marker.ns = "0"
+        marker.id = 0
+        marker.type = Marker.POINTS
+        marker.action = Marker.ADD
+        marker.pose.position.x, marker.pose.position.y, marker.pose.position.z = 0.0, 0.0, 0.0
+        marker.pose.orientation.x, marker.pose.orientation.y, marker.pose.orientation.z = 0.0, 0.0, 0.0
+        marker.pose.orientation.w = 1.0
+        marker.scale.x, marker.scale.y, marker.scale.z = 0.03, 0.03, 0.05
+        marker.points = [Point(x=x,y=y) for (x,y) in flat_points]
+        marker.colors = [ColorRGBA(r=r, g=g, b=b, a=a) for (r,g,b,a) in flat_colors]
+        marker.frame_locked = True
+        self.view_publisher.publish(marker)
+
+
+    def publish(self):
+        flat_points = []
+        flat_colors = []
+        points = self.create_view([-3.640, -1.2, -1.57], self.slam.scans[0])
+        for point in points:
+            flat_points.append(point)
+            flat_colors.append([1.0,.0,.0,1.0])
+        self.publish_points(flat_points, flat_colors)
+
+
+    def publish_lidar(self):
+        lidar_msg = copy.deepcopy(self.template_lidar_msg)
+        lidar_msg.ranges = self.slam.scans[0] 
+#        print("PB", lidar_msg.ranges)
+        lidar_msg.header.stamp = self.get_clock().now().to_msg()
+        self.laser_publisher.publish(lidar_msg)
+
+
+
+    def log_preds(self):
+        particles = np.tile(
+            np.array([-3.640, -1.2, -1.57]), reps=(self.slam.num_particles, 1))
+        logs = self.slam.logprob_range_predictions(self.slam.scans[0], particles).sum()
+        new_particles = sample_motion_model_odometry(particles, self.slam.odom[0])
+        logs1 = self.slam.logprob_range_predictions(self.slam.scans[1], new_particles).sum()
+        return logs + logs1
+
+    def log_preds(self):
+        particles = np.tile(
+            np.array([-3.640, -1.2, -1.57]), reps=(self.slam.num_particles, 1))
+        logs = []
+        for t in range(len(self.slam.scans)):
+#        for t in range(5):
+            logs.append(
+                self.slam.logprob_range_predictions(self.slam.scans[t], particles).sum())
+            if t < len(self.slam.odom):
+                particles = sample_motion_model_odometry(particles, self.slam.odom[t])
+        return sum(logs)
+
+    def run(self):
+        print("RUN")
+        while True:
+            self.publish()
+            before = self.log_preds()
+#            picky = np.random.randint(118)
+            picky = np.random.randint(3) + 63
+            pickx = np.random.randint(317)
+#            pickx = np.random.randint(15)
+#            picky = 63
+#            pickx = 195
+            p1 = np.random.randint(2)*0.9 + .01
+            old = self.slam.map_image[picky, pickx]
+            self.slam.map_image[picky, pickx] = p1
+            after = self.log_preds()
+            if after > before:
+                print("CHANGE")
+            else:
+#                print("RESTORE")
+                self.slam.map_image[picky, pickx] = old
+            print("BEF=", before, after, picky, pickx, p1)
+            my_map_msg = OccupancyGrid()
+            my_map_msg.header.frame_id = "map"
+            my_map_msg.info.resolution = .05
+            my_map_msg.info.width = 317
+            my_map_msg.info.height = 118
+            my_map_msg.info.origin.position.x = -13.640
+            my_map_msg.info.origin.position.y = -3.959
+
+            my_map_msg.data = (np.flip(self.slam.map_image, axis=0)*100.0).reshape(-1).astype(np.int32).tolist()
+            self.map_publisher.publish(my_map_msg)
+
+    def exit(self):
+        print("Exiting")
+        self.destroy_node()
+
+
+
+rclpy.init()
+slam_node = SLAMNode()
+atexit.register(slam_node.exit)
+slam_node.run()
+
