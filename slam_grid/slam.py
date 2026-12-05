@@ -14,6 +14,14 @@ from geometry_msgs.msg import Point
 from std_msgs.msg import ColorRGBA
 
 
+def accept(log_new, log_old):
+    accept_prob = np.minimum(1, np.exp(log_new-log_old))
+    if np.random.binomial(n=1, p= accept_prob) == 1:
+        return True
+    else:
+        return False
+
+
 class SLAM:
     def __init__(self, filename):
         self.num_particles = 1
@@ -232,7 +240,8 @@ class SLAMNode(Node):
         before = self.log_preds() + norm.pdf(x, loc=0, scale=1)
         self.slam.noise[t, l, 0] = np.random.normal()
         after = self.log_preds() + norm.pdf(self.slam.noise[t, l, 0], loc=0, scale=1)
-        if after < before:
+#        if after < before:
+        if accept(after, before):
             self.slam.noise[t, l, 0] = x
             self.slam.sample_motion()
 
@@ -255,7 +264,8 @@ class SLAMNode(Node):
             old = self.slam.map_image[picky, pickx]
             self.slam.map_image[picky, pickx] = p1
             after = self.log_preds()
-            if after > before:
+#            if after > before:
+            if accept(after, before):
                 print("CHANGE")
             else:
 #                print("RESTORE")
