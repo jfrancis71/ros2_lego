@@ -32,7 +32,7 @@ class SLAM:
         self.scans = data["scans"]
 
         self.num_timesteps = len(self.scans)
-        self.resolution = .2
+        self.resolution = .20
         self.max_radius = 25
         self.origin = [-3.640, -1.2, -1.4]
         self.origin = [-13.640, -3.959, 0.0]
@@ -64,6 +64,7 @@ class SLAM:
 #        self.particles = np.tile(
 #            np.array([-3.640, -1.2, -1.57]), reps=(self.num_particles, 1))
         self.noise = np.random.normal(size=[self.num_timesteps, 3, self.num_particles])
+        self.noise[0] = np.array([[0.0], [0.0], [0.0]])
         self.pos = []
 
     def logprob_range_predictions(self, raw_scan, particles):
@@ -122,9 +123,9 @@ def sample_motion_model_odometry(last_particles, robot_frame_odom, sp1, sp2, sp3
     # Loosely based on p136 of Probabilistic Robotics
     num_particles = last_particles.shape[0]
     particles = np.zeros([num_particles, 3])
-    sp1 = np.random.normal(size=num_particles)*0.0
-    sp2 = np.random.normal(size=num_particles)*0.0
-    sp3 = np.random.normal(size=num_particles)*0.0
+#    sp1 = np.random.normal(size=num_particles)*0.0
+#    sp2 = np.random.normal(size=num_particles)*0.0
+#    sp3 = np.random.normal(size=num_particles)*0.0
     forward = robot_frame_odom[0]
     sample_forward = forward + .1*sp1*forward
     slide = robot_frame_odom[1]
@@ -233,7 +234,7 @@ class SLAMNode(Node):
         return sum(logs)
 
     def resample_motion(self):
-        t = np.random.randint(self.slam.num_timesteps)
+        t = np.random.randint(1,self.slam.num_timesteps)
         l = np.random.randint(3)
         x = self.slam.noise[t, l, 0]
         self.slam.sample_motion()
