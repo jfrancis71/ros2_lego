@@ -23,10 +23,11 @@ class SLAM:
         self.odom = data["odom"]
         self.scans = data["scans"]
 
-        self.resolution = .05
-        self.max_radius = 100
+        self.resolution = .2
+        self.max_radius = 25
         self.origin = [-3.640, -1.2, -1.4]
         self.origin = [-13.640, -3.959, 0.0]
+        self.origin = [-2.0, -2.0, 0.0]
         k_radius = 100 / 100
         k_angle = self.num_angles / (2 * np.pi)
         def polar_map_fn(output_coords):
@@ -41,7 +42,9 @@ class SLAM:
         # polar_map has shape [self.num_angles, self.num_radius, 1, 2]
         # The dim 1 in 2nd from last above is for fast broadcast with particles
         self.polar_map = np.transpose(polar_map, axes=(1, 2, 0))[:, :, np.newaxis, :]
-        self.map_image = np.random.randint(0, 2, size=[118, 317]).astype(np.float32)*0.9+.01
+        self.map_image = np.random.randint(0, 2, size=[60, 80]).astype(np.float32)*0.9+.01
+        self.map_image = np.random.randint(0, 2, size=[60, 80]).astype(np.float32)*0.0+.01
+        self.map_image = np.random.randint(0, 2, size=[30, 40]).astype(np.float32)*0.0+.01
 #        self.map_image = self.map_image * 0.0 + .01
 #        self.map_image = np.random.randint(0, 2, size=[118, 317]).astype(np.float32)
 #        self.map_image[55:65, 150:170] = 0
@@ -76,7 +79,7 @@ class SLAM:
         hit = np.log(laser_frame_polar_predictions)
         logprob = hit + clear
         locs = polar_coord_predictions*0.0
-        locs[:,:] = np.array(range(100))*self.resolution
+        locs[:,:] = np.array(range(self.max_radius))*self.resolution
         locs = np.transpose(locs, [0, 2, 1])
         pcomponent_logdensity = uniform.logpdf(scan[np.newaxis, :], loc=locs, scale=self.resolution)
         component_logdensity = np.transpose(pcomponent_logdensity, [0, 2, 1])
@@ -84,7 +87,7 @@ class SLAM:
 #        print("LOG=", log_prediction_density)
         z_hit, z_rand, z_nan = .97, .01, .02
         log_z_hit, log_z_rand, log_z_nan = np.log(z_hit), np.log(z_rand), np.log(z_nan)
-        log_out_of_range_prob = np.log(1-np.exp(clear[:,:, 99]))
+        log_out_of_range_prob = np.log(1-np.exp(clear[:,:, self.max_radius-1]))
         log_out_of_range_density = uniform.logpdf(scan, loc=np.zeros([self.num_particles, 360]) + 5.0, scale=20.0)
 #ices]
 #of_range_indices]
@@ -177,7 +180,7 @@ class SLAMNode(Node):
     def publish(self):
         flat_points = []
         flat_colors = []
-        points = self.create_view([-3.640, -1.2, -1.57], self.slam.scans[0])
+        points = self.create_view([0, 0, -1.57], self.slam.scans[0])
         for point in points:
             flat_points.append(point)
             flat_colors.append([1.0,.0,.0,1.0])
@@ -203,10 +206,10 @@ class SLAMNode(Node):
 
     def log_preds(self):
         particles = np.tile(
-            np.array([-3.640, -1.2, -1.57]), reps=(self.slam.num_particles, 1))
+            np.array([0, 0, -1.57]), reps=(self.slam.num_particles, 1))
         logs = []
         for t in range(len(self.slam.scans)):
-#        for t in range(5):
+#        for t in range(2):
             logs.append(
                 self.slam.logprob_range_predictions(self.slam.scans[t], particles).sum())
             if t < len(self.slam.odom):
@@ -219,8 +222,9 @@ class SLAMNode(Node):
             self.publish()
             before = self.log_preds()
 #            picky = np.random.randint(118)
-            picky = np.random.randint(3) + 63
-            pickx = np.random.randint(317)
+            picky = np.random.randint(6) + 40
+            picky = np.random.randint(self.slam.map_image.shape[0])
+            pickx = np.random.randint(self.slam.map_image.shape[1])
 #            pickx = np.random.randint(15)
 #            picky = 63
 #            pickx = 195
@@ -236,11 +240,11 @@ class SLAMNode(Node):
             print("BEF=", before, after, picky, pickx, p1)
             my_map_msg = OccupancyGrid()
             my_map_msg.header.frame_id = "map"
-            my_map_msg.info.resolution = .05
-            my_map_msg.info.width = 317
-            my_map_msg.info.height = 118
-            my_map_msg.info.origin.position.x = -13.640
-            my_map_msg.info.origin.position.y = -3.959
+            my_map_msg.info.resolution = self.slam.resolution
+            my_map_msg.info.width = self.slam.map_image.shape[1]
+            my_map_msg.info.height = self.slam.map_image.shape[0]
+            my_map_msg.info.origin.position.x = self.slam.origin[0]
+            my_map_msg.info.origin.position.y = self.slam.origin[1]
 
             my_map_msg.data = (np.flip(self.slam.map_image, axis=0)*100.0).reshape(-1).astype(np.int32).tolist()
             self.map_publisher.publish(my_map_msg)
