@@ -224,9 +224,21 @@ class SLAMNode(Node):
                 particles = self.slam.pos[t]
         return sum(logs)
 
+    def resample_motion(self):
+        t = np.random.randint(self.slam.num_timesteps)
+        l = np.random.randint(3)
+        x = self.slam.noise[t, l, 0]
+        before = self.log_preds() + norm.pdf(x, loc=0, scale=1)
+        self.slam.noise[t, l, 0] = np.random.normal()
+        after = self.log_preds() + norm.pdf(self.slam.noise[t, l, 0], loc=0, scale=1)
+        if after < before:
+            self.slam.noise[t, l, 0] = x
+
+
     def run(self):
         print("RUN")
         self.slam.sample_motion()
+        iter = 0
         while True:
             self.publish()
             before = self.log_preds()
@@ -247,6 +259,8 @@ class SLAMNode(Node):
 #                print("RESTORE")
                 self.slam.map_image[picky, pickx] = old
             print("BEF=", before, after, picky, pickx, p1)
+            if iter % 100 == 0:
+                self.resample_motion()
             my_map_msg = OccupancyGrid()
             my_map_msg.header.frame_id = "map"
             my_map_msg.info.resolution = self.slam.resolution
@@ -257,6 +271,7 @@ class SLAMNode(Node):
 
             my_map_msg.data = (np.flip(self.slam.map_image, axis=0)*100.0).reshape(-1).astype(np.int32).tolist()
             self.map_publisher.publish(my_map_msg)
+            iter += 1
 
     def exit(self):
         print("Exiting")
