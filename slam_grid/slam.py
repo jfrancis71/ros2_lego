@@ -23,6 +23,7 @@ class SLAM:
         self.odom = data["odom"]
         self.scans = data["scans"]
 
+        self.num_timesteps = len(self.scans)
         self.resolution = .2
         self.max_radius = 25
         self.origin = [-3.640, -1.2, -1.4]
@@ -54,7 +55,8 @@ class SLAM:
         self.num_particles = 1
 #        self.particles = np.tile(
 #            np.array([-3.640, -1.2, -1.57]), reps=(self.num_particles, 1))
-
+        self.noise = np.random.normal(size=[self.num_timesteps, 3, self.num_particles])
+        self.pos = []
 
     def logprob_range_predictions(self, raw_scan, particles):
 #        print("SELF=", self.particles.shape)
@@ -98,8 +100,17 @@ class SLAM:
 log_density)*log_z_nan
         return sensor_prob
 
+    def sample_motion(self):
+        particles = np.tile(
+            np.array([0, 0, -1.57]), reps=(self.num_particles, 1))
+        self.pos.append(particles)
+        for t in range(len(self.scans)):
+            if t < len(self.odom):
+                particles = sample_motion_model_odometry(particles, self.odom[t], self.noise[t,0], self.noise[t,1], self.noise[t,2])
+                self.pos.append(particles)
 
-def sample_motion_model_odometry(last_particles, robot_frame_odom):
+
+def sample_motion_model_odometry(last_particles, robot_frame_odom, sp1, sp2, sp3):
     # Loosely based on p136 of Probabilistic Robotics
     num_particles = last_particles.shape[0]
     particles = np.zeros([num_particles, 3])
@@ -120,8 +131,7 @@ def sample_motion_model_odometry(last_particles, robot_frame_odom):
 #        particles[:, 2] = last_particles[:, 2] + sp3*.2
     return particles
 
-
-
+    
 class SLAMNode(Node):
     def __init__(self):
         super().__init__("slam_node")
@@ -205,19 +215,18 @@ class SLAMNode(Node):
         return logs + logs1
 
     def log_preds(self):
-        particles = np.tile(
-            np.array([0, 0, -1.57]), reps=(self.slam.num_particles, 1))
         logs = []
         for t in range(len(self.slam.scans)):
 #        for t in range(2):
             logs.append(
-                self.slam.logprob_range_predictions(self.slam.scans[t], particles).sum())
-            if t < len(self.slam.odom):
-                particles = sample_motion_model_odometry(particles, self.slam.odom[t])
+                self.slam.logprob_range_predictions(self.slam.scans[t], self.slam.pos[t]).sum())
+            if t < self.slam.num_timesteps:
+                particles = self.slam.pos[t]
         return sum(logs)
 
     def run(self):
         print("RUN")
+        self.slam.sample_motion()
         while True:
             self.publish()
             before = self.log_preds()
