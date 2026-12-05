@@ -228,11 +228,13 @@ class SLAMNode(Node):
         t = np.random.randint(self.slam.num_timesteps)
         l = np.random.randint(3)
         x = self.slam.noise[t, l, 0]
+        self.slam.sample_motion()
         before = self.log_preds() + norm.pdf(x, loc=0, scale=1)
         self.slam.noise[t, l, 0] = np.random.normal()
         after = self.log_preds() + norm.pdf(self.slam.noise[t, l, 0], loc=0, scale=1)
         if after < before:
             self.slam.noise[t, l, 0] = x
+            self.slam.sample_motion()
 
 
     def run(self):
