@@ -32,8 +32,8 @@ class SLAM:
         self.scans = data["scans"]
 
         self.num_timesteps = len(self.scans)
-        self.resolution = .20
-        self.max_radius = 25
+        self.resolution = .05
+        self.max_radius = 50
         self.origin = [-3.640, -1.2, -1.4]
         self.origin = [-13.640, -3.959, 0.0]
         self.origin = [-2.0, -2.0, 0.0]
@@ -53,7 +53,8 @@ class SLAM:
         self.polar_map = np.transpose(polar_map, axes=(1, 2, 0))[:, :, np.newaxis, :]
         self.map_image = np.random.randint(0, 2, size=[60, 80]).astype(np.float32)*0.9+.01
         self.map_image = np.random.randint(0, 2, size=[60, 80]).astype(np.float32)*0.0+.01
-        self.map_image = np.random.randint(0, 2, size=[30, 40]).astype(np.float32)*0.0+.01
+        self.map_image = np.random.randint(0, 2, size=[120, 160]).astype(np.float32)*0.0+.01
+        self.occ_image = np.random.randint(0, 2, size=[120, 160]).astype(np.float32)*0.0 + 0.5
 #        self.map_image = self.map_image * 0.0 + .01
 #        self.map_image = np.random.randint(0, 2, size=[118, 317]).astype(np.float32)
 #        self.map_image[55:65, 150:170] = 0
@@ -149,6 +150,8 @@ class SLAMNode(Node):
         self.slam = SLAM(filename)
         self.map_publisher = \
             self.create_publisher(OccupancyGrid, "my_map", 1)
+        self.map_publisher1 = \
+            self.create_publisher(OccupancyGrid, "my_map1", 1)
         self.prior_occupancy_prob = 0.2
         lidar_msg = LaserScan()
         lidar_msg.angle_min = 0.0
@@ -271,6 +274,7 @@ class SLAMNode(Node):
             else:
 #                print("RESTORE")
                 self.slam.map_image[picky, pickx] = old
+            self.slam.occ_image[picky, pickx] = np.clip(np.exp(after-before),0,1)
             print("BEF=", before, after, picky, pickx, p1)
             if iter % 100 == 0:
                 self.resample_motion()
@@ -284,6 +288,20 @@ class SLAMNode(Node):
 
             my_map_msg.data = (np.flip(self.slam.map_image, axis=0)*100.0).reshape(-1).astype(np.int32).tolist()
             self.map_publisher.publish(my_map_msg)
+
+            my_map_msg = OccupancyGrid()
+            my_map_msg.header.frame_id = "map"
+            my_map_msg.info.resolution = self.slam.resolution
+            my_map_msg.info.width = self.slam.map_image.shape[1]
+            my_map_msg.info.height = self.slam.map_image.shape[0]
+            my_map_msg.info.origin.position.x = self.slam.origin[0]
+            my_map_msg.info.origin.position.y = self.slam.origin[1]
+
+            my_map_msg.data = (np.flip(self.slam.occ_image, axis=0)*100.0).reshape(-1).astype(np.int32).tolist()
+            self.map_publisher1.publish(my_map_msg)
+
+
+
             iter += 1
 
     def exit(self):
