@@ -166,6 +166,7 @@ class SLAMNode(Node):
         self.laser_publisher = \
             self.create_publisher(LaserScan, "/laser_pt", 1)
         self.view_publisher = self.create_publisher(Marker, '/view_marker', 1)
+        self.odom_publisher = self.create_publisher(Marker, '/odom_marker', 1)
 
 
     def create_view(self, pose, scan):
@@ -249,33 +250,84 @@ class SLAMNode(Node):
             self.slam.noise[t, l, 0] = x
             self.slam.sample_motion()
 
+    def plot_odom(self):
+        # List of all points and colors describing an effective map
+        marker = Marker()
+        marker.header.stamp = self.get_clock().now().to_msg()
+        marker.header.frame_id = "map"
+        marker.ns = "0"
+        marker.id = 0
+        marker.type = Marker.SPHERE
+        marker.action = Marker.ADD
+        marker.pose.position.x, marker.pose.position.y, marker.pose.position.z = 0.0, 0.0, 0.0
+        marker.pose.orientation.x, marker.pose.orientation.y, marker.pose.orientation.z = 0.0, 0.0, 0.0
+        marker.pose.orientation.w = 1.0
+        marker.scale.x, marker.scale.y, marker.scale.z = 1.03, 0.03, 0.05
+        marker.points = [Point(x=0.0,y=0.0), Point(x=1.0,y=2.0)]
+        marker.colors = [ColorRGBA(r=1.0, g=1.0, b=0.0, a=1.0), ColorRGBA(r=1.0, g=1.0, b=0.0, a=1.0)]
+        marker.color = ColorRGBA(r=1.0, g=1.0, b=0.0, a=1.0)
+        marker.color.r = .7
+        marker.color.a = 1.0
+        marker.frame_locked = True
+        self.view_publisher.publish(marker)
 
-    def run(self):
-        print("RUN")
-        self.slam.sample_motion()
-        iter = 0
-        while True:
-            self.publish()
+    def single(self):
             before = self.log_preds()
-#            picky = np.random.randint(118)
-            picky = np.random.randint(6) + 40
             picky = np.random.randint(self.slam.map_image.shape[0])
             pickx = np.random.randint(self.slam.map_image.shape[1])
-#            pickx = np.random.randint(15)
-#            picky = 63
-#            pickx = 195
             p1 = np.random.randint(2)*0.9 + .01
             old = self.slam.map_image[picky, pickx]
             self.slam.map_image[picky, pickx] = p1
             after = self.log_preds()
-#            if after > before:
             if accept(after, before):
                 print("CHANGE")
             else:
-#                print("RESTORE")
                 self.slam.map_image[picky, pickx] = old
-            self.slam.occ_image[picky, pickx] = np.clip(np.exp(after-before),0,1)
-            print("BEF=", before, after, picky, pickx, p1)
+#            self.slam.occ_image[picky, pickx] = np.clip(np.exp(after-before),0,1)
+
+    def double(self):
+            before = self.log_preds()
+            picky = np.random.randint(self.slam.map_image.shape[0])
+            pickx = np.random.randint(self.slam.map_image.shape[1])
+            p1 = np.random.randint(2)*0.9 + .01
+            old = self.slam.map_image[picky:picky+2, pickx:pickx+2].copy()
+            self.slam.map_image[picky:picky+2, pickx:pickx+2] = p1
+            after = self.log_preds()
+            if accept(after, before):
+                print("CHANGE")
+            else:
+                self.slam.map_image[picky:picky+2, pickx:pickx+2] = old
+#            self.slam.occ_image[picky, pickx] = np.clip(np.exp(after-before),0,1)
+
+    def triple(self):
+            before = self.log_preds()
+            picky = np.random.randint(self.slam.map_image.shape[0])
+            pickx = np.random.randint(self.slam.map_image.shape[1])
+            p1 = np.random.randint(2)*0.9 + .01
+            old = self.slam.map_image[picky:picky+4, pickx:pickx+4].copy()
+            self.slam.map_image[picky:picky+4, pickx:pickx+4] = p1
+            after = self.log_preds()
+            if accept(after, before):
+                print("CHANGE")
+            else:
+                self.slam.map_image[picky:picky+4, pickx:pickx+4] = old
+
+    def run(self):
+        print("RUN")
+        self.plot_odom()
+        self.slam.sample_motion()
+        iter = 0
+        while True:
+            self.publish()
+            if np.random.random() > 0.5:
+                print("D")
+#                if np.random.random() > .5:
+#                    self.double()
+#                else:
+                self.triple()
+            else:
+                self.single()
+#            self.slam.occ_image[picky, pickx] = np.clip(np.exp(after-before),0,1)
             if iter % 100 == 0:
                 self.resample_motion()
             my_map_msg = OccupancyGrid()
