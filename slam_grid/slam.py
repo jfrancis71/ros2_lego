@@ -29,6 +29,9 @@ class SLAM:
         self.probs = np.zeros([self.num_particles])
         data = np.load(filename)
         self.odom = data["odom"]
+        print("S=", self.odom)
+        for b in range(len(self.odom)):
+            self.odom[b][2] += .01
         self.scans = data["scans"]
 
         self.num_timesteps = len(self.scans)
@@ -113,11 +116,13 @@ log_density)*log_z_nan
     def sample_motion(self):
         particles = np.tile(
             np.array([0, 0, -1.57]), reps=(self.num_particles, 1))
+        self.pos = []
         self.pos.append(particles)
         for t in range(len(self.scans)):
             if t < len(self.odom):
                 particles = sample_motion_model_odometry(particles, self.odom[t], self.noise[t,0], self.noise[t,1], self.noise[t,2])
                 self.pos.append(particles)
+        #print("LEN=", len(self.pos), len(self.scans), self.scans.shape)
 
 
 def sample_motion_model_odometry(last_particles, robot_frame_odom, sp1, sp2, sp3):
@@ -203,10 +208,25 @@ class SLAMNode(Node):
     def publish(self):
         flat_points = []
         flat_colors = []
-        points = self.create_view([0, 0, -1.57], self.slam.scans[0])
-        for point in points:
-            flat_points.append(point)
-            flat_colors.append([1.0,.0,.0,1.0])
+#        print("SLAM=", self.slam.pos[200][0])
+        for t in range(len(self.slam.scans)):
+            points = self.create_view(self.slam.pos[t][0], self.slam.scans[t])
+            for point in points:
+                flat_points.append(point)
+                flat_colors.append([1.0,.0,.0,.5])
+        particles = np.tile(
+            np.array([0, 0, -1.57]), reps=(self.slam.num_particles, 1))
+        pos = []
+        pos.append(particles)
+        for t in range(len(self.slam.scans)):
+            if t < len(self.slam.odom):
+                particles = sample_motion_model_odometry(particles, self.slam.odom[t], 0.0,0.0, 0.0)
+                pos.append(particles)
+        for t in range(len(self.slam.scans)):
+            points = self.create_view(pos[t][0], self.slam.scans[t])
+            for point in points:
+                flat_points.append(point)
+                flat_colors.append([0.0,0.0,1.0,.5])
         self.publish_points(flat_points, flat_colors)
 
 
@@ -241,13 +261,15 @@ class SLAMNode(Node):
         t = np.random.randint(1,self.slam.num_timesteps)
         l = np.random.randint(3)
         x = self.slam.noise[t, l, 0]
-        self.slam.sample_motion()
         before = self.log_preds() + norm.pdf(x, loc=0, scale=1)
-        self.slam.noise[t, l, 0] = np.random.normal()
+        self.slam.noise[t, 2, 0] = np.random.normal()
+        self.slam.sample_motion()
         after = self.log_preds() + norm.pdf(self.slam.noise[t, l, 0], loc=0, scale=1)
 #        if after < before:
         if accept(after, before):
-            self.slam.noise[t, l, 0] = x
+            print("CHANGE POS")
+        else:
+            self.slam.noise[t, 2, 0] = x
             self.slam.sample_motion()
 
     def plot_odom(self):
@@ -320,7 +342,6 @@ class SLAMNode(Node):
         while True:
             self.publish()
             if np.random.random() > 0.5:
-                print("D")
 #                if np.random.random() > .5:
 #                    self.double()
 #                else:
@@ -328,8 +349,10 @@ class SLAMNode(Node):
             else:
                 self.single()
 #            self.slam.occ_image[picky, pickx] = np.clip(np.exp(after-before),0,1)
-            if iter % 100 == 0:
+            if iter % 10 == 0:
                 self.resample_motion()
+                print("RES")
+            self.resample_motion()
             my_map_msg = OccupancyGrid()
             my_map_msg.header.frame_id = "map"
             my_map_msg.info.resolution = self.slam.resolution
