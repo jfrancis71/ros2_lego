@@ -26,7 +26,7 @@ class SLAM:
         for t in range(1, self.odom.shape[0]):
             self.particles[:, t] = slam_utils.sample_motion_model_odometry(self.particles[:, t-1], self.odom[t-1])
             predictions = self.laser_pred(t)
-            logprobs_particles = slam_utils.laser_probs(predictions, self.scans[t])
+            logprobs_particles = slam_utils.logprob_range_predictions(predictions, self.scans[t]).sum(axis=1)
             probs = np.exp(logprobs_particles)
             norm_probs = probs/probs.sum()
             self.particles[:, t] = self.resample_particles(self.particles[:,t], norm_probs)
@@ -36,8 +36,7 @@ class SLAM:
         self.odom_delta.append(robot_frame_odom)
 
     def resample_particles(self, particles, probs):
-        resampled_particle_indices = np.random.choice(np.arange(self.num_particles),
-size=self.num_particles, p=probs)
+        resampled_particle_indices = np.random.choice(np.arange(self.num_particles), size=self.num_particles, p=probs)
         resampled_particles = particles[resampled_particle_indices]
         return resampled_particles
 
@@ -45,7 +44,7 @@ size=self.num_particles, p=probs)
         likelihood = np.zeros([self.num_particles])
         for t in range(1, self.odom.shape[1]):
             predictions = self.laser_pred(t)
-            logprobs_particles = slam_utils.laser_probs(predictions, self.scans[t])
+            logprobs_particles = slam_utils.logprob_range_predictions(predictions, self.scans[t]).sum(axis=1)
             likelihood += logprobs_particles
         return likelihood
 
