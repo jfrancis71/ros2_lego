@@ -113,11 +113,7 @@ class MCL:
         self.particles[:, 2] += sample_d_rot1 + sample_d_rot2
 
     def update_particles_lidar(self, scan):
-#        return
         start = time.time()
-#        self.particles[0, 0] = -3.7139
-#        self.particles[0, 1] = -1.3349
-#        self.particles[0, 2] = -1.565
         logprobs_ranges = self.logprob_range_predictions(scan)
         logprobs_particles = logprobs_ranges.sum(axis=1)/self.correlation_log_prob_factor
         probs = np.exp(logprobs_particles)
@@ -131,7 +127,6 @@ class MCL:
         image_coord = np.zeros_like(self.particles)
         image_coord[:, 0] = self.map_image_height - (self.particles[:, 1] - self.origin[1])/self.resolution
         image_coord[:, 1] = (self.particles[:, 0] - self.origin[0]) / self.resolution
-#        image_coord[:, 1] = (self.particles[:, 0] - self.origin[0])/self.resolution
         map_coords = np.transpose(self.polar_map + image_coord[:, :2], axes=(3,2,0,1))
         polar_coord_predictions = ndi.map_coordinates(self.map_image, map_coords, prefilter=False, order=0, cval=0.0)
         skimage.transform._warps._clip_warp_output(self.map_image, polar_coord_predictions, 'constant', 0.0, True)
@@ -153,11 +148,6 @@ class MCL:
         log_out_of_range_prob = np.log(1-np.exp(clear[:,:, 99]))
 #        log_in_range_density = norm.logpdf(scan[np.newaxis, :], loc=predictions, scale=.1)
         log_out_of_range_density = uniform.logpdf(scan, loc=np.zeros([self.num_particles, 360]) + 5.0, scale=20.0)
-#        in_range_indices = np.where(predictions>=-.5)
-#        out_of_range_indices = np.where(predictions<-.5)
-#        log_prediction_density = np.zeros_like(predictions)
-#        log_prediction_density[in_range_indices] = log_in_range_density[in_range_indices]
-#        log_prediction_density[out_of_range_indices] = log_out_of_range_density[out_of_range_indices]
         log_rand_density = uniform.logpdf(scan, loc=log_prediction_density*0.0, scale=25.0)
         log_density = scipy.special.logsumexp(np.stack([log_prediction_density + log_z_hit, log_out_of_range_prob + log_out_of_range_density, log_rand_density + log_z_rand]), axis=0)
         sensor_prob = np.nan_to_num(log_density-np.log(1-z_nan), nan=0.0) + np.isnan(log_density)*log_z_nan
