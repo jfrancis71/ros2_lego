@@ -1,0 +1,163 @@
+import atexit
+import copy
+import numpy as np
+import skimage
+import scipy
+from scipy import ndimage as ndi
+from scipy.stats import uniform, norm, vonmises
+from rclpy.node import Node
+import rclpy
+from nav_msgs.msg import OccupancyGrid
+from sensor_msgs.msg import LaserScan
+from visualization_msgs.msg import Marker
+from geometry_msgs.msg import Point
+from std_msgs.msg import ColorRGBA
+import scipy.stats as stats
+
+
+def accept(log_new, log_old):
+    accept_prob = np.minimum(1, np.exp(log_new-log_old))
+    if np.random.binomial(n=1, p= accept_prob) == 1:
+        return True
+    else:
+        return False
+
+
+def replay_motion_model_odometry(last_particles, robot_frame_odom, sp1, sp2, sp3):
+    # Loosely based on p136 of Probabilistic Robotics
+    num_particles = last_particles.shape[0]
+    particles = np.zeros([num_particles, 3])
+    forward = robot_frame_odom[0]
+    sample_forward = forward + .1*sp1*forward
+    slide = robot_frame_odom[1]
+    sample_slide = slide + .1*sp2*slide
+    spin = robot_frame_odom[2]
+    sample_spin = spin + .1*sp3*spin
+    particles[:, 0] = last_particles[:, 0] + sample_forward * np.cos(last_particles[:
+, 2]) + sample_slide * np.cos(last_particles[:, 2] + np.pi/2)
+    particles[:, 1] = last_particles[:, 1] + sample_forward * np.sin(last_particles[:
+, 2]) + sample_slide * np.sin(last_particles[:, 2] + np.pi/2)
+    particles[:, 2] = last_particles[:, 2] + sample_spin
+#        particles[:, 0] = last_particles[:, 0] + sp1*.1
+#        particles[:, 1] = last_particles[:, 1] + sp2*.1
+#        particles[:, 2] = last_particles[:, 2] + sp3*.2
+    return particles
+
+
+class SLAM:
+    def __init__(self, filename):
+        data = np.load(filename)
+        self.odom = data["odom"]
+        for b in range(len(self.odom)):
+#            self.odom[b][2] += .25
+            self.odom[b][2] += .0
+        self.scans = data["scans"]
+        self.num_particles = 1
+        self.num_timesteps = len(self.scans)
+
+
+        self.num_angles = 360
+        self.resolution = .05
+        self.max_radius = 100
+        k_radius = 100 / 100
+        k_angle = self.num_angles / (2 * np.pi)
+        def polar_map_fn(output_coords):
+            angle = output_coords[:, 1] / k_angle
+            rr = ((output_coords[:, 0] / k_radius) * np.sin(angle))
+            cc = ((output_coords[:, 0] / k_radius) * np.cos(angle))
+            coords = np.column_stack((cc, rr))
+            return coords
+        polar_map = skimage.transform.warp_coords(polar_map_fn, (self.num_angles, self.max_radius))
+        # The last column gives (x,y) coordinates in our image grid of point
+        # using polar coordinates from the first two indices.
+        # polar_map has shape [self.num_angles, self.num_radius, 1, 2]
+        # The dim 1 in 2nd from last above is for fast broadcast with particles
+        self.polar_map = np.transpose(polar_map, axes=(1, 2, 0))[:, :, np.newaxis, :]
+
+        self.noise = np.random.normal(size=[self.num_timesteps, 3, self.num_particles])
+        self.noise[0] = np.array([[0.0], [0.0], [0.0]])
+
+    def replay_sample_motion(self):
+        particles = np.tile(
+            np.array([0, 0, -1.57]), reps=(self.num_particles, 1))
+        self.pos = []
+        self.pos.append(particles)
+        for t in range(len(self.scans)):
+            if t < len(self.odom):
+                particles = replay_motion_model_odometry(particles, self.odom[t], self.noise[t,0], self.noise[t,1], self.noise[t,2])
+                self.pos.append(particles)
+
+
+
+class SLAMNode(Node):
+    def __init__(self):
+        super().__init__("slam_node")
+        self.declare_parameter('filename', 'odom.npz')
+        filename = self.get_parameter('filename').get_parameter_value().string_value
+        self.slam = SLAM(filename)
+        self.cells_height = 150
+        self.cells_width = 417
+        self.neg= np.zeros([self.cells_height, self.cells_width]) + 2
+        self.pos= np.zeros([self.cells_height, self.cells_width]) + 0.5
+        self.map_publisher = \
+            self.create_publisher(OccupancyGrid, "my_map", 1)
+
+
+    def publish(self):
+        my_map_msg = OccupancyGrid()
+        my_map_msg.header.stamp = self.get_clock().now().to_msg()
+        my_map_msg.header.frame_id = "map"
+        my_map_msg.info.resolution = .05
+        my_map_msg.info.width = self.cells_width
+        my_map_msg.info.height = self.cells_height
+        my_map_msg.info.origin.position.x = -13.640
+        my_map_msg.info.origin.position.y = -3.959
+        mymap = stats.beta.mean(self.neg, self.pos)*100.0
+        my_map_msg.data = mymap.reshape(-1).astype(np.int32).tolist()
+        self.map_publisher.publish(my_map_msg)
+
+
+    def update_scan(self, tx, ty, theta, scan_num):
+        for x in range(self.cells_width):
+            for y in range(self.cells_height):
+                row = int((ty-(-3.959))*(1/.05))
+                col = int((tx-(-13.64))*(1/.05))
+                distance = np.sqrt( (row-y)**2 + (col-x)**2 )
+                angle = np.arctan2(y-row, x-col)
+                lidar_idx = int((angle-theta) * len(self.slam.scans[scan_num]) / (2*np.pi))
+                lidar_idx = min(lidar_idx, 359)
+                myrange = self.slam.scans[scan_num][lidar_idx]/.05
+                if distance < myrange - 2:
+                    self.neg[y, x] += 1.0
+                elif distance < myrange + 2:
+                    self.pos[y, x] += 1.0
+
+    def update(self):
+        self.slam.replay_sample_motion()
+        self.neg= np.zeros([self.cells_height, self.cells_width]) + 2
+        self.pos= np.zeros([self.cells_height, self.cells_width]) + 0.5
+        for t in range(len(self.slam.scans)):
+            print("T=", t)
+            tx, ty, theta = self.slam.pos[t][0]
+            self.update_scan(tx, ty, theta, t)
+        print("FINISHED")
+
+
+
+    def run(self):
+        print("RUN")
+        iter = 0
+        while True:
+            self.update()
+            self.publish()
+            iter += 1
+
+    def exit(self):
+        print("Exiting")
+        self.destroy_node()
+
+
+rclpy.init()
+slam_node = SLAMNode()
+atexit.register(slam_node.exit)
+slam_node.run()
