@@ -55,6 +55,8 @@ class SLAM:
         self.num_particles = 1
         self.num_timesteps = len(self.scans)
 
+        self.cells_height = 150
+        self.cells_width = 417
 
         self.num_angles = 360
         self.resolution = .05
@@ -76,17 +78,43 @@ class SLAM:
 
         self.noise = np.random.normal(size=[self.num_timesteps, 3, self.num_particles])
         self.noise[0] = np.array([[0.0], [0.0], [0.0]])
+        self.neg= np.zeros([self.cells_height, self.cells_width]) + 2
+        self.pos= np.zeros([self.cells_height, self.cells_width]) + 0.5
 
     def replay_sample_motion(self):
         particles = np.tile(
             np.array([0, 0, -1.57]), reps=(self.num_particles, 1))
-        self.pos = []
-        self.pos.append(particles)
+        self.pose = []
+        self.pose.append(particles)
         for t in range(len(self.scans)):
             if t < len(self.odom):
                 particles = replay_motion_model_odometry(particles, self.odom[t], self.noise[t,0], self.noise[t,1], self.noise[t,2])
-                self.pos.append(particles)
+                self.pose.append(particles)
 
+    def update(self):
+        self.replay_sample_motion()
+        self.neg= np.zeros([self.cells_height, self.cells_width]) + 2
+        self.pos= np.zeros([self.cells_height, self.cells_width]) + 0.5
+        for t in range(len(self.scans)):
+            print("T=", t)
+            tx, ty, theta = self.pose[t][0]
+            self.update_scan(tx, ty, theta, t)
+        print("FINISHED")
+
+    def update_scan(self, tx, ty, theta, scan_num):
+        for x in range(self.cells_width):
+            for y in range(self.cells_height):
+                row = int((ty-(-3.959))*(1/.05))
+                col = int((tx-(-13.64))*(1/.05))
+                distance = np.sqrt( (row-y)**2 + (col-x)**2 )
+                angle = np.arctan2(y-row, x-col)
+                lidar_idx = int((angle-theta) * len(self.scans[scan_num]) / (2*np.pi))
+                lidar_idx = min(lidar_idx, 359)
+                myrange = self.scans[scan_num][lidar_idx]/.05
+                if distance < myrange - 2:
+                    self.neg[y, x] += 1.0
+                elif distance < myrange + 2:
+                    self.pos[y, x] += 1.0
 
 
 class SLAMNode(Node):
@@ -95,10 +123,6 @@ class SLAMNode(Node):
         self.declare_parameter('filename', 'odom.npz')
         filename = self.get_parameter('filename').get_parameter_value().string_value
         self.slam = SLAM(filename)
-        self.cells_height = 150
-        self.cells_width = 417
-        self.neg= np.zeros([self.cells_height, self.cells_width]) + 2
-        self.pos= np.zeros([self.cells_height, self.cells_width]) + 0.5
         self.map_publisher = \
             self.create_publisher(OccupancyGrid, "my_map", 1)
 
@@ -108,47 +132,20 @@ class SLAMNode(Node):
         my_map_msg.header.stamp = self.get_clock().now().to_msg()
         my_map_msg.header.frame_id = "map"
         my_map_msg.info.resolution = .05
-        my_map_msg.info.width = self.cells_width
-        my_map_msg.info.height = self.cells_height
+        my_map_msg.info.width = self.slam.cells_width
+        my_map_msg.info.height = self.slam.cells_height
         my_map_msg.info.origin.position.x = -13.640
         my_map_msg.info.origin.position.y = -3.959
-        mymap = stats.beta.mean(self.neg, self.pos)*100.0
+        mymap = stats.beta.mean(self.slam.neg, self.slam.pos)*100.0
         my_map_msg.data = mymap.reshape(-1).astype(np.int32).tolist()
         self.map_publisher.publish(my_map_msg)
-
-
-    def update_scan(self, tx, ty, theta, scan_num):
-        for x in range(self.cells_width):
-            for y in range(self.cells_height):
-                row = int((ty-(-3.959))*(1/.05))
-                col = int((tx-(-13.64))*(1/.05))
-                distance = np.sqrt( (row-y)**2 + (col-x)**2 )
-                angle = np.arctan2(y-row, x-col)
-                lidar_idx = int((angle-theta) * len(self.slam.scans[scan_num]) / (2*np.pi))
-                lidar_idx = min(lidar_idx, 359)
-                myrange = self.slam.scans[scan_num][lidar_idx]/.05
-                if distance < myrange - 2:
-                    self.neg[y, x] += 1.0
-                elif distance < myrange + 2:
-                    self.pos[y, x] += 1.0
-
-    def update(self):
-        self.slam.replay_sample_motion()
-        self.neg= np.zeros([self.cells_height, self.cells_width]) + 2
-        self.pos= np.zeros([self.cells_height, self.cells_width]) + 0.5
-        for t in range(len(self.slam.scans)):
-            print("T=", t)
-            tx, ty, theta = self.slam.pos[t][0]
-            self.update_scan(tx, ty, theta, t)
-        print("FINISHED")
-
 
 
     def run(self):
         print("RUN")
         iter = 0
         while True:
-            self.update()
+            self.slam.update()
             self.publish()
             iter += 1
 
